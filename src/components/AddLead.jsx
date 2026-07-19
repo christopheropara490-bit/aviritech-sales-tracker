@@ -1,41 +1,34 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabaseClient'
 
-export default function AddLead({ onCreated }) {
+export default function AddLead({ profile, onCreated }) {
   const [orgTypes, setOrgTypes] = useState([])
   const [products, setProducts] = useState([])
   const [branches, setBranches] = useState([])
-  const [officers, setOfficers] = useState([])
 
   const [orgName, setOrgName] = useState('')
   const [orgTypeId, setOrgTypeId] = useState('')
-  const [branchId, setBranchId] = useState('')
-  const [officerId, setOfficerId] = useState('')
+  const [branchId, setBranchId] = useState(profile?.branch_id ?? '')
   const [selectedProductIds, setSelectedProductIds] = useState([])
 
   const [loadingLookups, setLoadingLookups] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const [successMessage, setSuccessMessage] = useState(null)
+  const [lookupWarning, setLookupWarning] = useState(null)
 
   useEffect(() => {
     async function loadLookups() {
       setLoadingLookups(true)
       setError(null)
 
-      const [orgTypesRes, productsRes, branchesRes, officersRes] = await Promise.all([
+      const [orgTypesRes, productsRes, branchesRes] = await Promise.all([
         supabase.from('organization_types').select('id, name').order('name'),
         supabase.from('products').select('id, name, category').eq('active', true).order('name'),
         supabase.from('branches').select('id, name').order('name'),
-        supabase
-          .from('profiles')
-          .select('id, full_name, department, system_role, branch_id')
-          .in('system_role', ['contributor', 'branch_lead'])
-          .order('full_name'),
       ])
 
-      const firstError =
-        orgTypesRes.error || productsRes.error || branchesRes.error || officersRes.error
+      const firstError = orgTypesRes.error || productsRes.error || branchesRes.error
       if (firstError) {
         setError(firstError.message)
         setLoadingLookups(false)
@@ -45,18 +38,24 @@ export default function AddLead({ onCreated }) {
       setOrgTypes(orgTypesRes.data)
       setProducts(productsRes.data)
       setBranches(branchesRes.data)
-      setOfficers(officersRes.data)
+
+      // A 200 response with zero rows usually means RLS is blocking the anon
+      // key rather than the table actually being empty — surface it clearly.
+      const empty = []
+      if (orgTypesRes.data.length === 0) empty.push('organization types')
+      if (productsRes.data.length === 0) empty.push('products')
+      if (branchesRes.data.length === 0) empty.push('branches')
+      if (empty.length > 0) {
+        setLookupWarning(
+          `No ${empty.join(', ')} loaded. If you know these tables have data, check Row Level Security policies on them.`
+        )
+      }
+
       setLoadingLookups(false)
     }
 
     loadLookups()
   }, [])
-
-  // Only show officers belonging to the selected branch, once a branch is picked.
-  const filteredOfficers = useMemo(() => {
-    if (!branchId) return officers
-    return officers.filter((o) => o.branch_id === branchId)
-  }, [officers, branchId])
 
   function toggleProduct(productId) {
     setSelectedProductIds((prev) =>
@@ -67,8 +66,7 @@ export default function AddLead({ onCreated }) {
   function resetForm() {
     setOrgName('')
     setOrgTypeId('')
-    setBranchId('')
-    setOfficerId('')
+    setBranchId(profile?.branch_id ?? '')
     setSelectedProductIds([])
   }
 
@@ -77,7 +75,12 @@ export default function AddLead({ onCreated }) {
     setError(null)
     setSuccessMessage(null)
 
-    if (!orgName.trim() || !orgTypeId || !branchId || !officerId || selectedProductIds.length === 0) {
+    if (!profile?.id) {
+      setError('No logged-in profile found — please log out and back in.')
+      return
+    }
+
+    if (!orgName.trim() || !orgTypeId || !branchId || selectedProductIds.length === 0) {
       setError('Please fill in every field and select at least one product.')
       return
     }
@@ -97,13 +100,13 @@ export default function AddLead({ onCreated }) {
       return
     }
 
-    // Step 2: create the deal
+    // Step 2: create the deal — officer is the logged-in user, not a manual pick
     const { data: deal, error: dealError } = await supabase
       .from('deals')
       .insert({
         organization_id: org.id,
         branch_id: branchId,
-        primary_officer_id: officerId,
+        primary_officer_id: profile.id,
         stage: 'new',
       })
       .select('id')
@@ -148,6 +151,7 @@ export default function AddLead({ onCreated }) {
       <h2>Add Lead</h2>
 
       {error && <p style={{ color: 'crimson' }}>{error}</p>}
+      {lookupWarning && <p style={{ color: '#b45309' }}>⚠️ {lookupWarning}</p>}
       {successMessage && <p style={{ color: 'green' }}>{successMessage}</p>}
 
       <label>
@@ -181,33 +185,13 @@ export default function AddLead({ onCreated }) {
         Branch
         <select
           value={branchId}
-          onChange={(e) => {
-            setBranchId(e.target.value)
-            setOfficerId('') // reset officer since it's filtered by branch
-          }}
+          onChange={(e) => setBranchId(e.target.value)}
           style={{ display: 'block', width: '100%' }}
         >
           <option value="">Select a branch…</option>
           {branches.map((b) => (
             <option key={b.id} value={b.id}>
               {b.name}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      <label>
-        Sales officer
-        <select
-          value={officerId}
-          onChange={(e) => setOfficerId(e.target.value)}
-          style={{ display: 'block', width: '100%' }}
-          disabled={!branchId}
-        >
-          <option value="">{branchId ? 'Select an officer…' : 'Select a branch first'}</option>
-          {filteredOfficers.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.full_name}
             </option>
           ))}
         </select>
